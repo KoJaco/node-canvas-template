@@ -1,13 +1,27 @@
 import React from "react";
-import type { CanvasNode } from "./types";
 import clsx from "clsx";
+
+type NodeCardData = {
+    id: string;
+    displayData: {
+        kind: string;
+        title: string;
+        bgColor?: string;
+        textColor?: string;
+        icon?: React.ReactNode;
+    };
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+};
 
 export function NodeCard({
     node,
     onPointerDown,
     isSelected = false,
 }: {
-    node: CanvasNode;
+    node: NodeCardData;
     onPointerDown: (e: React.PointerEvent) => void;
     isSelected?: boolean;
 }) {
@@ -15,9 +29,9 @@ export function NodeCard({
         <div
             data-node="true"
             className={clsx(
-                "absolute z-100 rounded-xl border bg-card shadow-sm cursor-grab active:cursor-grabbing select-none",
+                "absolute z-100 rounded-xl border bg-card shadow-sm select-none",
                 isSelected
-                    ? "border-none shadow-xl ring-2 ring-offset-2 ring-primary"
+                    ? "border-none shadow-xl ring-2 ring-offset-2"
                     : "border-foreground/25"
             )}
             style={{
@@ -39,12 +53,11 @@ export function NodeCard({
                         />
                     )}
                     <div className="text-xs font-semibold uppercase tracking-wide text-foreground">
-                        {node.displayData.kind}
+                        {node.displayData.title}
                     </div>
                 </div>
-                <div className="flex-1 p-3 text-sm text-foreground/75">
-                    {node.displayData.title}
-                </div>
+
+                {/* Node Content / Func area */}
             </div>
         </div>
     );

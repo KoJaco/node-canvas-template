@@ -6,6 +6,7 @@ import type { ControlBarTool } from "../components/types";
 import { useRef, useState } from "react";
 import { ModeToggle } from "~/components/ui/mode-toggle";
 import { ReactFlowProvider } from "reactflow";
+import { UIProvider } from "../components/ui-context";
 
 export function meta({}: Route.MetaArgs) {
     return [
@@ -15,7 +16,7 @@ export function meta({}: Route.MetaArgs) {
 }
 
 export default function Home() {
-    const [tool, setTool] = useState<ControlBarTool>("pointer");
+    const [tool, setTool] = useState<ControlBarTool>("grab");
     const [showRecenter, _] = useState(false);
     const recenterRef = useRef<null | (() => void)>(null);
     const zoomRef = useRef<{ zoomIn: () => void; zoomOut: () => void } | null>(
@@ -28,16 +29,18 @@ export default function Home() {
                 <div className="absolute z-50 top-4 right-4">
                     <ModeToggle />
                 </div>
-                <Sidebar />
-                <ReactFlowProvider>
-                    <FlowCanvas
-                        tool={tool === "grab" ? "grab" : "pointer"}
-                        onRequestRecenterRef={(fn) =>
-                            (recenterRef.current = fn)
-                        }
-                        onRequestZoomRef={(api) => (zoomRef.current = api)}
-                    />
-                </ReactFlowProvider>
+                <UIProvider>
+                    <Sidebar />
+                    <ReactFlowProvider>
+                        <FlowCanvas
+                            tool={tool === "grab" ? "grab" : "pointer"}
+                            onRequestRecenterRef={(fn) =>
+                                (recenterRef.current = fn)
+                            }
+                            onRequestZoomRef={(api) => (zoomRef.current = api)}
+                        />
+                    </ReactFlowProvider>
+                </UIProvider>
                 <ControlBar
                     selectedTool={tool}
                     onSelectTool={setTool}

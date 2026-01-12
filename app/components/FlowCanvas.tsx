@@ -23,7 +23,9 @@ import { NodeResizer } from "@reactflow/node-resizer";
 import "@reactflow/node-resizer/dist/style.css";
 import "reactflow/dist/style.css";
 import { NodeCard } from "./NodeCard";
-import type { NodeKind } from "./types";
+import type { NodeKind, PortType } from "./types";
+import { NodeRegistry } from "./node-registry";
+import { isPortCompatible, PortMatrix } from "./ports";
 import {
     AudioLinesIcon,
     SparklesIcon,
@@ -38,10 +40,12 @@ import {
     MergeIcon,
     ActivityIcon,
     CombineIcon,
-    TrashIcon,
-    DeleteIcon,
+    ExternalLinkIcon,
+    DatabaseIcon,
     XIcon,
 } from "lucide-react";
+import NodeInspector from "./node-inspector";
+import { useUIContext } from "./ui-context";
 
 // Default style for all edges
 const DEFAULT_EDGE_STYLE: React.CSSProperties = {
@@ -51,6 +55,90 @@ const DEFAULT_EDGE_STYLE: React.CSSProperties = {
 };
 
 const START_NODE_ID = "audio-in";
+
+// Map registry categories to cohesive brand styles used in the sidebar
+const categoryStyles: Record<string, { bg: string; text: string }> = {
+    Tools: { bg: "bg-yellow-400", text: "text-yellow-950" },
+    LLM: { bg: "bg-indigo-400", text: "text-indigo-950" },
+    Logic: { bg: "bg-orange-400", text: "text-orange-950" },
+    Data: { bg: "bg-sky-400", text: "text-sky-950" },
+    Integrations: { bg: "bg-emerald-400", text: "text-emerald-950" },
+    Special: { bg: "bg-rose-400", text: "text-rose-950" },
+};
+
+// Reuse the same icon semantics as the sidebar for cohesion
+function getIconFor(kind: string, category: string) {
+    const { bg, text } = categoryStyles[category] || {
+        bg: "bg-foreground/10",
+        text: "text-foreground",
+    };
+    const wrap = (n: React.ReactNode) => (
+        <span className={`${bg} p-1 rounded-md ${text}`}>{n}</span>
+    );
+    const small = "w-3 h-3";
+    switch (kind) {
+        // Tools
+        case "STT":
+            return wrap(<AudioLinesIcon className={small} />);
+        case "Chunker":
+            return wrap(<SquareIcon className={small} />);
+        case "EnrichText":
+            return wrap(<SparklesIcon className={small} />);
+        case "EnrichAudio":
+            return wrap(<ActivityIcon className={small} />);
+        case "Validator":
+            return wrap(<BracesIcon className={small} />);
+        // LLM
+        case "StructuredOutput":
+            return wrap(<BracesIcon className={small} />);
+        case "FunctionCall":
+            return wrap(<CodeIcon className={small} />);
+        case "Summarize":
+            return wrap(<StickyNoteIcon className={small} />);
+        // Logic
+        case "If":
+            return wrap(<BracesIcon className={small} />);
+        case "Filter":
+            return wrap(<BracesIcon className={small} />);
+        case "Throttle":
+            return wrap(<ClockIcon className={small} />);
+        case "Retry":
+            return wrap(<RepeatIcon className={small} />);
+        case "Fork":
+            return wrap(<MergeIcon className={small} />);
+        case "Join":
+            return wrap(<CombineIcon className={small} />);
+        // Data
+        case "Transform":
+            return wrap(<MergeIcon className={small} />);
+        case "State":
+            return wrap(<ActivityIcon className={small} />);
+        case "ContextComposer":
+            return wrap(<CombineIcon className={small} />);
+        case "RAGFetch":
+            return wrap(<ExternalLinkIcon className={small} />);
+        // Integrations
+        case "HTTP":
+            return wrap(<ExternalLinkIcon className={small} />);
+        case "N8N":
+            return wrap(<ExternalLinkIcon className={small} />);
+        case "Zapier":
+            return wrap(<ExternalLinkIcon className={small} />);
+        case "DBWrite":
+            return wrap(<DatabaseIcon className={small} />);
+        case "UIStream":
+            return wrap(<LaptopMinimalIcon className={small} />);
+        case "Webhook":
+            return wrap(<MailIcon className={small} />);
+        case "Queue":
+            return wrap(<SquareIcon className={small} />);
+        // Special
+        case "OnEnd":
+            return wrap(<SquareIcon className={small} />);
+        default:
+            return wrap(<SquareIcon className={small} />);
+    }
+}
 
 // Map sidebar icon keys to lucide icons
 function iconFromKey(key?: string): React.ReactNode | undefined {
@@ -161,36 +249,68 @@ function NodeRF({ id, data, selected }: NodeProps) {
                 isSelected={!!selected}
                 onPointerDown={() => {}}
             />
-            {data.kind !== "note" && (
-                <>
-                    <Handle
-                        type="target"
-                        position={Position.Left}
-                        id="left"
-                        style={{
-                            width: 8,
-                            height: 8,
-                            backgroundColor: "rgb(99 102 241)",
-                            borderColor: "rgb(99 102 241)",
-                            zIndex: 100,
-                        }}
-                        className="group-hover:opacity-100 opacity-0"
-                    />
-                    <Handle
-                        type="source"
-                        position={Position.Right}
-                        id="right"
-                        style={{
-                            width: 8,
-                            height: 8,
-                            backgroundColor: "rgb(99 102 241)",
-                            borderColor: "rgb(99 102 241)",
-                            zIndex: 100,
-                        }}
-                        className="group-hover:opacity-100 opacity-0"
-                    />
-                </>
-            )}
+            {(() => {
+                const def = NodeRegistry[data.kind as NodeKind];
+                const inPorts: PortType[] = def
+                    ? (def.in as PortType[])
+                    : data.kind === "audio-in"
+                      ? []
+                      : (["any"] as PortType[]);
+                const outCount = def?.dynamicOutCount
+                    ? def.dynamicOutCount(data)
+                    : undefined;
+                const outPorts: PortType[] = def
+                    ? outCount && outCount > 0
+                        ? Array.from(
+                              { length: outCount },
+                              () => def.out?.[0] as PortType
+                          )
+                        : (def.out as PortType[]) || []
+                    : data.kind === "audio-in"
+                      ? (["audio"] as PortType[])
+                      : (["any"] as PortType[]);
+                if (!inPorts.length && !outPorts.length) return null;
+                return (
+                    <>
+                        {/* inputs on left */}
+                        {inPorts.map((p: PortType, idx: number) => (
+                            <Handle
+                                key={`in-${idx}`}
+                                type="target"
+                                position={Position.Left}
+                                id={`in-${idx}`}
+                                style={{
+                                    width: 8,
+                                    height: 8,
+                                    backgroundColor: "rgb(99 102 241)",
+                                    borderColor: "rgb(99 102 241)",
+                                    zIndex: 100,
+                                }}
+                                className="group-hover:opacity-100 opacity-0"
+                                data-port-type={p}
+                            />
+                        ))}
+                        {/* outputs on right */}
+                        {outPorts.map((p: PortType, idx: number) => (
+                            <Handle
+                                key={`out-${idx}`}
+                                type="source"
+                                position={Position.Right}
+                                id={`out-${idx}`}
+                                style={{
+                                    width: 8,
+                                    height: 8,
+                                    backgroundColor: "rgb(99 102 241)",
+                                    borderColor: "rgb(99 102 241)",
+                                    zIndex: 100,
+                                }}
+                                className="group-hover:opacity-100 opacity-0"
+                                data-port-type={p}
+                            />
+                        ))}
+                    </>
+                );
+            })()}
         </div>
     );
 }
@@ -205,6 +325,11 @@ function LaneRF({ id, data, selected }: NodeProps) {
             }}
             className="flex relative -z-10 border-r border-l border-foreground items-center px-4 relative"
         >
+            {/* drag handle at top-right of lane */}
+            <div
+                className="node-drag-handle absolute top-1 right-1 w-4 h-4 rounded bg-foreground/10 hover:bg-foreground/20 cursor-grab active:cursor-grabbing z-[101]"
+                title="Drag"
+            />
             <NodeResizer
                 isVisible={!!selected}
                 minWidth={40}
@@ -223,129 +348,9 @@ function LaneRF({ id, data, selected }: NodeProps) {
     );
 }
 
-function IfElseRF({ id, data, selected }: NodeProps) {
-    const rf = useReactFlow();
-    const branches: number[] = Array.isArray(data?.branches)
-        ? (data.branches as number[])
-        : [0];
-    const titles: Record<number, string> = (data?.branchTitles || {}) as Record<
-        number,
-        string
-    >;
+// IfElseRF removed: nodes are display-only; functionality is handled in the inspector
 
-    function updateNodeData(partial: any) {
-        rf.setNodes((nds) =>
-            nds.map((n) =>
-                n.id === id ? { ...n, data: { ...n.data, ...partial } } : n
-            )
-        );
-    }
-
-    function addBranch() {
-        const nextIndex = branches.length === 0 ? 0 : Math.max(...branches) + 1;
-        updateNodeData({ branches: [...branches, nextIndex] });
-    }
-
-    function removeBranch(index: number) {
-        const remaining = branches.filter((b) => b !== index);
-        const nextTitles = { ...titles } as any;
-        delete nextTitles[index];
-        updateNodeData({ branches: remaining, branchTitles: nextTitles });
-    }
-
-    return (
-        <div
-            style={{ width: 220, minHeight: 120 }}
-            className="group/card relative rounded-xl border border-foreground/25 bg-card shadow-sm"
-        >
-            <div className="flex items-center justify-between px-3 py-2 border-b border-foreground/25">
-                <div className="flex items-center gap-2">
-                    <div className="bg-orange-400 p-1 rounded-md">
-                        <BracesIcon className="w-3 h-3 text-orange-950" />
-                    </div>
-                    <div className="text-xs font-semibold uppercase tracking-wide text-foreground">
-                        If / Else
-                    </div>
-                </div>
-            </div>
-            <div className="p-2 flex flex-col">
-                {branches.map((b, idx) => (
-                    <div
-                        key={b}
-                        className="group relative flex items-center gap-2 py-1"
-                    >
-                        <Handle
-                            type="source"
-                            position={Position.Right}
-                            id={`out-${b}`}
-                            className="group-hover:opacity-100 opacity-0"
-                            style={{
-                                width: 8,
-                                height: 8,
-                                backgroundColor: "rgb(99 102 241)",
-                                borderColor: "rgb(99 102 241)",
-                                zIndex: 100,
-                            }}
-                        />
-                        <div className="flex flex-col w-full">
-                            <div className="w-full flex text-foreground text-xs p-1 rounded-md border border-foreground/25 bg-background">
-                                <input
-                                    id={`clause-${b}`}
-                                    className="w-full focus-within:outline-none"
-                                    placeholder={`${idx > 0 && idx === branches.length - 1 ? "Else" : "Condition"}`}
-                                    value={titles[b] ?? ""}
-                                    onChange={(e) =>
-                                        updateNodeData({
-                                            branchTitles: {
-                                                ...titles,
-                                                [b]: e.target.value,
-                                            },
-                                        })
-                                    }
-                                    disabled={
-                                        idx > 0 && idx === branches.length - 1
-                                    }
-                                />
-                                {idx > 0 && (
-                                    <button
-                                        className="text-xs hover:text-foreground text-foreground/50"
-                                        onClick={() => removeBranch(b)}
-                                        title="Remove branch"
-                                    >
-                                        <XIcon className="w-3 h-3" />
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                ))}
-            </div>
-            <Handle
-                type="target"
-                position={Position.Left}
-                id="in"
-                style={{
-                    width: 8,
-                    height: 8,
-                    backgroundColor: "rgb(99 102 241)",
-                    borderColor: "rgb(99 102 241)",
-                    zIndex: 100,
-                }}
-                className="group-hover/card:opacity-100 opacity-0"
-            />
-            <div className="flex w-full justify-end p-2">
-                <button
-                    className="text-xs hover:text-foreground text-foreground/50 px-2 py-1"
-                    onClick={addBranch}
-                >
-                    Add else +
-                </button>
-            </div>
-        </div>
-    );
-}
-
-const nodeTypes = { card: NodeRF, lane: LaneRF, ifelse: IfElseRF } as const;
+const nodeTypes = { card: NodeRF, lane: LaneRF } as const;
 
 export function FlowCanvas({
     tool = "pointer",
@@ -379,6 +384,7 @@ export function FlowCanvas({
                 width: 180,
                 height: 90,
                 deletable: false,
+                // dragHandle: ".node-drag-handle",
             },
         ],
         []
@@ -388,8 +394,14 @@ export function FlowCanvas({
     const [edges, setEdges, onEdgesChange] = useEdgesState([] as any);
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
     const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+    const { pendingNodeId, setPendingNodeId, setConvertPending } =
+        useUIContext();
     const newIds = useRef({ node: 3, edge: 2 });
     const connectFromRef = useRef<OnConnectStartParams | null>(null);
+    const [toast, setToast] = useState<{ message: string; id: number } | null>(
+        null
+    );
+    const toastIdRef = useRef(0);
 
     const rf = useReactFlow();
 
@@ -398,6 +410,41 @@ export function FlowCanvas({
             rf.fitView({ duration: 300, padding: 0.2 })
         );
     }, [onRequestRecenterRef, rf]);
+
+    // Register conversion handler for sidebar double-clicks
+    useEffect(() => {
+        setConvertPending(() => (payload: { kind: string; title?: string }) => {
+            const { kind, title } = payload;
+            if (!pendingNodeId || pendingNodeId === START_NODE_ID) return;
+            const actualKind =
+                kind === "if-else" ? ("If" as const) : (kind as any);
+            const def = NodeRegistry[actualKind as NodeKind];
+            if (!def) return;
+            setNodes((nds) =>
+                nds.map((n) =>
+                    n.id === pendingNodeId
+                        ? {
+                              ...n,
+                              data: {
+                                  ...n.data,
+                                  title: title || def.label,
+                                  kind: actualKind,
+                                  bgColor:
+                                      categoryStyles[def.category]?.bg ||
+                                      "bg-foreground/10",
+                                  textColor:
+                                      categoryStyles[def.category]?.text ||
+                                      "text-foreground",
+                                  icon: getIconFor(actualKind, def.category),
+                                  ...(def.initialData || {}),
+                              },
+                          }
+                        : n
+                )
+            );
+            setPendingNodeId(null);
+        });
+    }, [pendingNodeId, setConvertPending, setNodes, setPendingNodeId]);
 
     useEffect(() => {
         onRequestZoomRef?.({
@@ -428,39 +475,151 @@ export function FlowCanvas({
         []
     );
 
-    const onConnectEnd = useCallback(() => {
-        connectFromRef.current = null;
-    }, []);
+    const onConnectEnd = useCallback(
+        (event: any) => {
+            // If the user ended a drag from a handle but didn't connect to a target,
+            // create a blank card at the released position and preselect it.
+            const started = connectFromRef.current;
+            if (started) {
+                const isMouse = (ev: any): ev is MouseEvent =>
+                    !!(ev && (ev as MouseEvent).clientX !== undefined);
+                const isTouch = (ev: any): ev is TouchEvent =>
+                    !!(ev && (ev as TouchEvent).changedTouches !== undefined);
+                let clientX: number | undefined;
+                let clientY: number | undefined;
+                if (isMouse(event)) {
+                    clientX = event.clientX;
+                    clientY = event.clientY;
+                } else if (isTouch(event)) {
+                    clientX = event.changedTouches[0]?.clientX;
+                    clientY = event.changedTouches[0]?.clientY;
+                }
+                const targetEl = (event?.target as HTMLElement) || null;
+                const droppedOnPane =
+                    !!targetEl &&
+                    (targetEl.classList.contains("react-flow__pane") ||
+                        targetEl.classList.contains("react-flow__viewport") ||
+                        targetEl.closest(".react-flow__pane"));
+                if (droppedOnPane && clientX != null && clientY != null) {
+                    const pos = rf.screenToFlowPosition({
+                        x: clientX,
+                        y: clientY,
+                    });
+                    const id = `n${newIds.current.node++}`;
+                    const width = 180;
+                    const height = 90;
+                    setNodes((nds) => [
+                        ...nds,
+                        {
+                            id,
+                            type: "card",
+                            data: {
+                                title: "Select a node",
+                                // undefined/unknown kind marks this as an empty card
+                                kind: undefined,
+                                bgColor: "bg-card",
+                                textColor: "text-foreground",
+                                icon: undefined,
+                            },
+                            position: {
+                                x: pos.x - width / 2,
+                                y: pos.y - height / 2,
+                            },
+                            width,
+                            height,
+                        } as unknown as Node,
+                    ]);
+                    // Preselect and mark as pending selection so a palette drop converts it
+                    setSelectedNodeId(id);
+                    setPendingNodeId(id);
+                    // Create edge from the start to this new node
+                    setEdges((eds) => [
+                        ...eds,
+                        addEdge(
+                            {
+                                source: started.nodeId as string,
+                                sourceHandle:
+                                    (started.handleId as string) ?? undefined,
+                                target: id,
+                                targetHandle: "in-0",
+                                style: DEFAULT_EDGE_STYLE,
+                            } as any,
+                            []
+                        )[0],
+                    ]);
+                    // Optional: nudge the user
+                    const toastId = ++toastIdRef.current;
+                    setToast({
+                        message: "Select a node from the sidebar",
+                        id: toastId,
+                    });
+                    setTimeout(() => {
+                        setToast((t) => (t && t.id === toastId ? null : t));
+                    }, 2000);
+                }
+            }
+            connectFromRef.current = null;
+        },
+        [rf, setNodes, setEdges]
+    );
+
+    const resolvePortType = useCallback(
+        (
+            nodeId?: string,
+            handleId?: string,
+            role?: "source" | "target"
+        ): PortType | undefined => {
+            if (!nodeId || !handleId) return undefined;
+            const n = (nodes as any[]).find((x) => x.id === nodeId);
+            if (!n) return undefined;
+            if (n.type === "lane") return undefined;
+            const kind = n.data?.kind as NodeKind | string | undefined;
+            if (kind === "audio-in") {
+                return role === "source" ? ("audio" as PortType) : undefined;
+            }
+            const def = NodeRegistry[kind as NodeKind];
+            if (!def) return undefined;
+            const match = /-(\d+)$/.exec(handleId);
+            const idx = match ? parseInt(match[1], 10) : 0;
+            if (role === "source") return def.out[idx] ?? def.out[0];
+            return def.in[idx] ?? def.in[0];
+        },
+        [nodes]
+    );
 
     const onConnect = useCallback(
         (params: any) => {
             const start = connectFromRef.current;
             if (start) {
                 setEdges((eds) => {
-                    const idx = eds.findIndex((e) =>
-                        start.handleType === "source"
-                            ? e.source === start.nodeId &&
-                              e.sourceHandle === start.handleId
-                            : e.target === start.nodeId &&
-                              e.targetHandle === start.handleId
+                    const sourcePort = resolvePortType(
+                        params.source,
+                        params.sourceHandle,
+                        "source"
                     );
-                    if (idx !== -1) {
-                        const updated = [...eds];
-                        const existing = { ...updated[idx] } as Edge;
-                        if (start.handleType === "source") {
-                            existing.target = params.target!;
-                            existing.targetHandle = params.targetHandle;
-                        } else {
-                            existing.source = params.source!;
-                            existing.sourceHandle = params.sourceHandle;
-                        }
-                        // Ensure style is applied
-                        if (!existing.style)
-                            existing.style = DEFAULT_EDGE_STYLE;
-                        updated[idx] = existing as any;
-                        return updated;
+                    const targetPort = resolvePortType(
+                        params.target,
+                        params.targetHandle,
+                        "target"
+                    );
+                    if (
+                        sourcePort &&
+                        targetPort &&
+                        !isPortCompatible(sourcePort, targetPort)
+                    ) {
+                        const allowed = (PortMatrix[sourcePort] || []).join(
+                            ", "
+                        );
+                        const id = ++toastIdRef.current;
+                        setToast({
+                            message: `Cannot connect ${sourcePort} → ${targetPort}. Allowed: ${allowed || "(none)"}`,
+                            id,
+                        });
+                        setTimeout(() => {
+                            setToast((t) => (t && t.id === id ? null : t));
+                        }, 2800);
+                        return eds;
                     }
-                    // Fall back to creating a new edge with default style
                     return addEdge(
                         { ...params, style: DEFAULT_EDGE_STYLE },
                         eds
@@ -470,11 +629,37 @@ export function FlowCanvas({
                 return;
             }
             // Default create with style
-            setEdges((eds) =>
-                addEdge({ ...params, style: DEFAULT_EDGE_STYLE }, eds)
-            );
+            setEdges((eds) => {
+                const sourcePort = resolvePortType(
+                    params.source,
+                    params.sourceHandle,
+                    "source"
+                );
+                const targetPort = resolvePortType(
+                    params.target,
+                    params.targetHandle,
+                    "target"
+                );
+                if (
+                    sourcePort &&
+                    targetPort &&
+                    !isPortCompatible(sourcePort, targetPort)
+                ) {
+                    const allowed = (PortMatrix[sourcePort] || []).join(", ");
+                    const id = ++toastIdRef.current;
+                    setToast({
+                        message: `Cannot connect ${sourcePort} → ${targetPort}. Allowed: ${allowed || "(none)"}`,
+                        id,
+                    });
+                    setTimeout(() => {
+                        setToast((t) => (t && t.id === id ? null : t));
+                    }, 2800);
+                    return eds;
+                }
+                return addEdge({ ...params, style: DEFAULT_EDGE_STYLE }, eds);
+            });
         },
-        [setEdges]
+        [setEdges, nodes]
     );
 
     return (
@@ -483,6 +668,9 @@ export function FlowCanvas({
                 nodeTypes={nodeTypesMemo as any}
                 nodes={nodes as any}
                 edges={edges as any}
+                defaultEdgeOptions={{
+                    type: "smoothstep",
+                }}
                 onNodesChange={handleNodesChange}
                 onEdgesChange={onEdgesChange}
                 onConnect={onConnect}
@@ -500,17 +688,91 @@ export function FlowCanvas({
                     try {
                         const payload = JSON.parse(raw) as {
                             title: string;
-                            kind: NodeKind;
-                            laneKey?: "client" | "server" | "external";
-                            bgColor: string;
-                            textColor: string;
-                            iconKey?: string;
+                            kind: string;
                         };
+                        // If we're currently selecting a node type for a pending empty card,
+                        // convert that card into the dropped kind instead of creating a new one.
+                        if (pendingNodeId && pendingNodeId !== START_NODE_ID) {
+                            const def =
+                                payload.kind === "if-else"
+                                    ? NodeRegistry["If"]
+                                    : NodeRegistry[payload.kind as NodeKind];
+                            if (def) {
+                                setNodes((nds) =>
+                                    nds.map((n) =>
+                                        n.id === pendingNodeId
+                                            ? {
+                                                  ...n,
+                                                  data: {
+                                                      ...n.data,
+                                                      title: def.label,
+                                                      kind:
+                                                          payload.kind ===
+                                                          "if-else"
+                                                              ? ("If" as const)
+                                                              : (payload.kind as any),
+                                                      bgColor:
+                                                          categoryStyles[
+                                                              def.category
+                                                          ]?.bg ||
+                                                          "bg-foreground/10",
+                                                      textColor:
+                                                          categoryStyles[
+                                                              def.category
+                                                          ]?.text ||
+                                                          "text-foreground",
+                                                      icon: getIconFor(
+                                                          payload.kind ===
+                                                              "if-else"
+                                                              ? "If"
+                                                              : payload.kind,
+                                                          def.category
+                                                      ),
+                                                      ...(def.initialData ||
+                                                          {}),
+                                                  },
+                                              }
+                                            : n
+                                    )
+                                );
+                                setPendingNodeId(null);
+                                return;
+                            }
+                        }
                         const pos = rf.screenToFlowPosition({
                             x: e.clientX,
                             y: e.clientY,
                         });
                         const id = `n${newIds.current.node++}`;
+                        // create from registry
+                        const def = NodeRegistry[payload.kind as NodeKind];
+                        if (def) {
+                            setNodes((nds) => [
+                                ...nds,
+                                {
+                                    id,
+                                    type: "card",
+                                    data: {
+                                        title: def.label,
+                                        kind: payload.kind,
+                                        bgColor:
+                                            categoryStyles[def.category]?.bg ||
+                                            "bg-foreground/10",
+                                        textColor:
+                                            categoryStyles[def.category]
+                                                ?.text || "text-foreground",
+                                        icon: getIconFor(
+                                            payload.kind,
+                                            def.category
+                                        ),
+                                    },
+                                    position: pos,
+                                    width: 180,
+                                    height: 90,
+                                } as unknown as Node,
+                            ]);
+                            return;
+                        }
                         if (payload.kind === "lane") {
                             setNodes((nds) => [
                                 ...nds,
@@ -519,10 +781,10 @@ export function FlowCanvas({
                                     type: "lane",
                                     data: {
                                         title: payload.title,
-                                        laneKey: payload.laneKey,
                                     },
                                     position: { x: pos.x - 450, y: pos.y - 60 },
                                     style: { width: 900, height: 120 },
+                                    // dragHandle: ".node-drag-handle",
                                     draggable: true,
                                     selectable: true,
                                 } as unknown as Node,
@@ -530,22 +792,32 @@ export function FlowCanvas({
                             return;
                         }
                         if (payload.kind === "if-else") {
+                            const def = NodeRegistry["If"];
                             setNodes((nds) => [
                                 ...nds,
                                 {
                                     id,
-                                    type: "ifelse",
+                                    type: "card",
                                     data: {
-                                        title: payload.title || "If / Else",
-                                        branches: [0],
-                                        branchTitles: {},
+                                        title: payload.title || def.label,
+                                        kind: "If",
+                                        bgColor:
+                                            categoryStyles[def.category]?.bg ||
+                                            "bg-foreground/10",
+                                        textColor:
+                                            categoryStyles[def.category]
+                                                ?.text || "text-foreground",
+                                        icon: getIconFor("If", def.category),
+                                        ...(def.initialData || {}),
                                     },
                                     position: { x: pos.x - 110, y: pos.y - 60 },
-                                    style: { width: 220, height: 140 },
+                                    width: 180,
+                                    height: 90,
                                 } as unknown as Node,
                             ]);
                             return;
                         }
+                        // fallback generic card if not found (should not happen)
                         setNodes((nds) => [
                             ...nds,
                             {
@@ -554,9 +826,9 @@ export function FlowCanvas({
                                 data: {
                                     title: payload.title,
                                     kind: payload.kind,
-                                    bgColor: payload.bgColor,
-                                    textColor: payload.textColor,
-                                    icon: iconFromKey(payload.iconKey),
+                                    bgColor: "bg-card",
+                                    textColor: "text-foreground",
+                                    icon: undefined,
                                 },
                                 position: pos,
                                 width: 180,
@@ -568,7 +840,22 @@ export function FlowCanvas({
                 nodesDraggable={tool === "grab"}
                 panOnDrag={tool === "grab"}
                 elementsSelectable={true}
-                onNodeClick={(_, n) => setSelectedNodeId(n.id)}
+                onNodeClick={(_, n) => {
+                    setSelectedNodeId(n.id);
+                    const k = (n.data as any)?.kind as string | undefined;
+                    const known = k && (NodeRegistry as any)[k as any];
+                    if (!known && n.type === "card" && n.id !== START_NODE_ID) {
+                        setPendingNodeId(n.id);
+                        const id = ++toastIdRef.current;
+                        setToast({
+                            message: "Select a node from the sidebar",
+                            id,
+                        });
+                        setTimeout(() => {
+                            setToast((t) => (t && t.id === id ? null : t));
+                        }, 1800);
+                    }
+                }}
                 onEdgeClick={(_, e) => {
                     setSelectedEdgeId(e.id);
                     setSelectedNodeId(null);
@@ -582,123 +869,25 @@ export function FlowCanvas({
                 <Background gap={12} />
             </ReactFlow>
 
-            {/* Right-side sliding inspector */}
-            <div
-                className="absolute top-1/2 bg-card -translate-y-1/2 right-4 max-h-[80vh] min-w-[200px] min-h-[50vh] border border-foreground/25 rounded-xl bg-background/95 backdrop-blur transition-transform duration-300 z-50"
-                style={{
-                    transform:
-                        selectedNodeId || selectedEdgeId
-                            ? "translateX(0)"
-                            : "translateX(150%)",
-                    pointerEvents:
-                        selectedNodeId || selectedEdgeId ? "auto" : "none",
-                }}
-            >
-                {(selectedNodeId || selectedEdgeId) && (
-                    <div className="h-full overflow-y-auto">
-                        <div className="flex items-center justify-between p-4 border-b border-foreground/20">
-                            <div className="text-sm font-semibold">
-                                {selectedNodeId ? "Node" : "Connection"}
-                            </div>
-                            <button
-                                className="text-xs px-2 py-1 rounded-md border border-foreground/30 hover:bg-foreground/5"
-                                onClick={() => {
-                                    setSelectedNodeId(null);
-                                    setSelectedEdgeId(null);
-                                }}
-                            >
-                                Close
-                            </button>
-                        </div>
-                        <div className="p-4 text-sm">
-                            {selectedNodeId &&
-                                (() => {
-                                    const n = nodes.find(
-                                        (x) => x.id === selectedNodeId
-                                    ) as any;
-                                    if (!n) return null;
-                                    return (
-                                        <div className="space-y-3">
-                                            <div className="text-xs uppercase text-foreground/60">
-                                                Details
-                                            </div>
-                                            <div className="grid grid-cols-2 gap-2">
-                                                <div className="text-foreground/60">
-                                                    Id
-                                                </div>
-                                                <div>{n.id}</div>
-                                                {n.type === "lane" ? (
-                                                    <>
-                                                        <div className="text-foreground/60">
-                                                            Type
-                                                        </div>
-                                                        <div>
-                                                            Lane (
-                                                            {n.data?.laneKey})
-                                                        </div>
-                                                        <div className="text-foreground/60">
-                                                            Title
-                                                        </div>
-                                                        <div>
-                                                            {n.data?.title}
-                                                        </div>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <div className="text-foreground/60">
-                                                            Kind
-                                                        </div>
-                                                        <div>
-                                                            {n.data?.kind}
-                                                        </div>
-                                                        <div className="text-foreground/60">
-                                                            Title
-                                                        </div>
-                                                        <div>
-                                                            {n.data?.title}
-                                                        </div>
-                                                    </>
-                                                )}
-                                            </div>
-                                        </div>
-                                    );
-                                })()}
-                            {selectedEdgeId &&
-                                (() => {
-                                    const e = edges.find(
-                                        (x) => x.id === selectedEdgeId
-                                    ) as any;
-                                    if (!e) return null;
-                                    return (
-                                        <div className="space-y-3">
-                                            <div className="text-xs uppercase text-foreground/60">
-                                                Connection
-                                            </div>
-                                            <div className="grid grid-cols-2 gap-2">
-                                                <div className="text-foreground/60">
-                                                    Id
-                                                </div>
-                                                <div>{e.id}</div>
-                                                <div className="text-foreground/60">
-                                                    From
-                                                </div>
-                                                <div>{e.source}</div>
-                                                <div className="text-foreground/60">
-                                                    To
-                                                </div>
-                                                <div>{e.target}</div>
-                                                <div className="text-foreground/60">
-                                                    Type
-                                                </div>
-                                                <div>{e.type}</div>
-                                            </div>
-                                        </div>
-                                    );
-                                })()}
-                        </div>
+            {toast && (
+                <div className="absolute bottom-4 right-4 max-w-sm z-[200]">
+                    <div className="px-3 py-2 text-xs rounded-md border border-foreground/20 bg-background/95 shadow-sm">
+                        {toast.message}
                     </div>
-                )}
-            </div>
+                </div>
+            )}
+
+            <NodeInspector
+                selectedNodeId={selectedNodeId}
+                selectedEdgeId={selectedEdgeId}
+                nodes={nodes as unknown as Node[]}
+                edges={edges as unknown as Edge[]}
+                onClose={() => {
+                    setSelectedNodeId(null);
+                    setSelectedEdgeId(null);
+                }}
+                resolvePortType={resolvePortType}
+            />
         </div>
     );
 }
